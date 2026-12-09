@@ -31,8 +31,16 @@ Usage: no arguments. Reads one JSON object from stdin:
   `sessions`     required int >= 1: package sessions this package has had in
                  this run, including the one just ended.
 
+  `parallel`     optional int >= 1, default 1 (#131): packages in flight.
+  `rebase_sessions` optional int, 0 <= n <= `sessions`, default 0: how many
+                 of `sessions` were rebase sessions.
+
+ceiling = 3 + max(0, min(rebase_sessions, parallel) - 1): 3 at parallel=1
+whatever the rebase count; with parallel=n up to n-1 extra sessions for
+rebases forced by sibling packages merging first.
+
 Decision, first match wins:
-  sessions >= 3            -> escalate / ceiling-reached
+  sessions >= ceiling      -> escalate / ceiling-reached
   failures == 1            -> retry    / first-failure
   terminal == "none"       -> escalate / no-terminal-event
   triage_spent             -> escalate / triage-spent
@@ -49,7 +57,7 @@ import json
 import re
 import sys
 
-SESSION_CEILING = 3
+SESSION_CEILING = 3  # base ceiling at parallel=1
 
 _ROUND_RE = re.compile(r"^[a-z][a-z0-9-]*=\d+/\d+(?:\((\d+)f,(\d+)i\))?$")
 
@@ -93,11 +101,27 @@ def _parse(payload):
         if m.group(1) is not None and int(m.group(1)) > 0:
             has_findings = True
 
-    return failures, terminal, triage_spent, sessions, has_findings
+    parallel = payload.get("parallel", 1)
+    if not isinstance(parallel, int) or isinstance(parallel, bool) or parallel < 1:
+        raise InvalidInput(f"parallel must be an int >= 1, got {parallel!r}")
+
+    rebase_sessions = payload.get("rebase_sessions", 0)
+    if (
+        not isinstance(rebase_sessions, int)
+        or isinstance(rebase_sessions, bool)
+        or rebase_sessions < 0
+        or rebase_sessions > sessions
+    ):
+        raise InvalidInput(
+            f"rebase_sessions must be an int in 0..sessions, got {rebase_sessions!r}"
+        )
+
+    ceiling = SESSION_CEILING + max(0, min(rebase_sessions, parallel) - 1)
+    return failures, terminal, triage_spent, sessions, has_findings, ceiling
 
 
-def _decide(failures, terminal, triage_spent, sessions, has_findings):
-    if sessions >= SESSION_CEILING:
+def _decide(failures, terminal, triage_spent, sessions, has_findings, ceiling):
+    if sessions >= ceiling:
         return "escalate", "ceiling-reached"
     if failures == 1:
         return "retry", "first-failure"

@@ -200,3 +200,50 @@ def test_invalid_json_exits_1():
     assert result.returncode == 1, ctx
     assert line_value(result.stdout, "error") is not None, ctx
     assert line_value(result.stdout, "verdict") is None, ctx
+
+
+# --- #131: session ceiling scales with parallel ------------------------------
+
+def test_parallel_two_allows_fourth_session_after_two_rebases():
+    result = run_verdict(base(sessions=3, parallel=2, rebase_sessions=2))
+    assert_verdict(result, "triage", "findings-rounds")
+
+
+def test_parallel_two_with_one_rebase_keeps_ceiling_three():
+    result = run_verdict(base(sessions=3, parallel=2, rebase_sessions=1))
+    assert_verdict(result, "escalate", "ceiling-reached")
+
+
+def test_parallel_two_ceiling_four_is_hard():
+    result = run_verdict(base(sessions=4, parallel=2, rebase_sessions=2))
+    assert_verdict(result, "escalate", "ceiling-reached")
+
+
+def test_parallel_one_rebase_does_not_raise_ceiling():
+    result = run_verdict(base(sessions=3, parallel=1, rebase_sessions=1))
+    assert_verdict(result, "escalate", "ceiling-reached")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"parallel": 0},
+        {"parallel": True},
+        {"parallel": "2"},
+        {"rebase_sessions": -1},
+        {"rebase_sessions": 3, "sessions": 2},
+        {"rebase_sessions": True},
+    ],
+)
+def test_invalid_parallel_fields_exit_1(extra):
+    result = run_verdict(base(**extra))
+    assert result.returncode == 1, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    assert line_value(result.stdout, "error") is not None
+    assert line_value(result.stdout, "verdict") is None
+
+
+def test_rebase_sessions_beyond_parallel_do_not_raise_ceiling_further():
+    # ceiling = 3 + max(0, min(rebase_sessions, parallel) - 1) = 4 here;
+    # an implementation ignoring the min would allow a 5th session.
+    result = run_verdict(base(sessions=4, parallel=2, rebase_sessions=3))
+    assert_verdict(result, "escalate", "ceiling-reached")

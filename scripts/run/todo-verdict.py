@@ -70,9 +70,10 @@ stdout, `key: value` lines (the same dumb-reader convention as `adev:event`
 and `relation-readback.py`'s `verdict:`/`gap targets:`), always in this
 order:
 
-  verdict: dispatch | none
-  next: #<id>                      -- first of `order`; empty on none
+  verdict: dispatch | wait | none
+  next: #<id> [#<id>...]           -- named packages; empty unless dispatch
   none: todo-empty | all-skipped   -- only present when verdict is none
+  wait: running #x #y              -- only present when verdict is wait
   order: #81 #80                   -- processing order, non-skipped only;
                                        empty on none
   ticket: #<id> runnable | waiting on #<b> [#<c>...] | cycle | skipped: <reason>
@@ -80,6 +81,7 @@ order:
   cycle: #a -> #b -> #a, processed in board order
                                     -- zero or more, one line per distinct
                                        cycle, self-edge written #a -> #a
+  held: #<id> overlaps #<other>    -- zero or more, last (parallel only)
 
 `verdict: dispatch` iff `order` is non-empty; `next` is `order`'s first
 entry -- a `runnable` ticket whenever one exists, else the board-first cycle
@@ -97,10 +99,39 @@ this script has no way to tell a stale snapshot from a fresh one -- that
 staleness check is the caller's responsibility, discharged simply by never
 keeping the output around past the next terminal event.
 
-exit code: 0 on dispatch, 2 on none, 1 on invalid input (not a JSON object;
-`todo`/`closed` not lists; a ticket missing/non-int/duplicate `id`; non-list
-`blocked_by`; non-string `skip`) with `error: <what>` as a stdout line and
-no `verdict:` line at all.
+Parallel run (#131). Three optional inputs; with `parallel` absent/1 and no
+`running` every output and exit code is byte-identical to the one-package
+contract above:
+
+  `parallel`  int >= 1 (bool rejected), default 1: how many packages may be
+              in flight at once.
+  `running`   list of `{"id": <positive int>, "paths": [<str>, ...]}`,
+              default `[]`: packages already dispatched and not finished
+              (unique ids; an id also in `todo` is invalid input).
+  per-`todo` `paths`  list of non-empty strings, default `[]`: the ticket's
+              footprint. An empty footprint is "unknown" and overlaps
+              everything.
+
+A non-closed blocker that is in `running` (and not in `todo`) is a RUNNING
+edge: the dependent is neither skipped nor part of a cycle, it simply waits
+(`ticket: #b waiting on #a`). Free slots = `parallel - len(running)`. The
+runnable tickets are walked in `order`; one whose footprint overlaps a running
+package or a package already named is not named and gets a
+`held: #<id> overlaps #<other>` line (first conflict only); the others are
+named until the slots run out. Paths are normalised (`\\` -> `/`, leading
+`./` and trailing `/` stripped); two paths overlap when equal or when one is a
+prefix of the other followed by `/`.
+
+With parallel use `next:` holds all named ids, space-separated
+(`next: #1 #2`), and `held:` lines come last. `verdict: wait` (exit 3) means
+nothing can be named now but `running` is non-empty: the caller waits for a
+running package to end and asks again; its `wait: running #x #y` line
+replaces `none:`. `verdict: none` (exit 2) now also requires `running` empty.
+
+exit code: 0 on dispatch, 3 on wait, 2 on none, 1 on invalid input (not a JSON
+object; `todo`/`closed` not lists; a ticket missing/non-int/duplicate `id`;
+non-list `blocked_by`; non-string `skip`; bad `parallel`/`running`/`paths`)
+with `error: <what>` as a stdout line and no `verdict:` line at all.
 """
 
 import json
@@ -153,12 +184,67 @@ def _parse(payload):
         if not isinstance(skip, str):
             raise InvalidInput(f"skip for #{tid} must be a string")
 
-        tickets.append({"id": tid, "blocked_by": blocked_by, "skip": skip})
+        tickets.append({
+            "id": tid,
+            "blocked_by": blocked_by,
+            "skip": skip,
+            "paths": _paths(entry.get("paths", []), f"#{tid}"),
+        })
 
-    return tickets, set(raw_closed)
+    parallel = payload.get("parallel", 1)
+    if not isinstance(parallel, int) or isinstance(parallel, bool) or parallel < 1:
+        raise InvalidInput(f"parallel must be an int >= 1, got {parallel!r}")
+
+    raw_running = payload.get("running", [])
+    if not isinstance(raw_running, list):
+        raise InvalidInput("running must be a list")
+    running = []
+    running_ids = set()
+    for entry in raw_running:
+        if not isinstance(entry, dict):
+            raise InvalidInput(f"running entry must be an object, got {entry!r}")
+        rid = entry.get("id")
+        if not isinstance(rid, int) or isinstance(rid, bool) or rid <= 0:
+            raise InvalidInput(f"running id must be a positive int, got {rid!r}")
+        if rid in running_ids:
+            raise InvalidInput(f"duplicate running id #{rid}")
+        if rid in seen_ids:
+            raise InvalidInput(f"running id #{rid} is also in todo")
+        running_ids.add(rid)
+        running.append({"id": rid, "paths": _paths(entry.get("paths", []), f"running #{rid}")})
+
+    return tickets, set(raw_closed), parallel, running
 
 
-def _classify_skips(tickets, todo_ids, closed_set):
+def _paths(value, label):
+    if not isinstance(value, list):
+        raise InvalidInput(f"paths for {label} must be a list")
+    for p in value:
+        if not isinstance(p, str) or not p.strip():
+            raise InvalidInput(f"paths entries for {label} must be non-empty strings, got {p!r}")
+    return value
+
+
+def _norm(path):
+    p = path.strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.rstrip("/")
+
+
+def _overlap(a, b):
+    """Footprints overlap when either is empty (unknown) or any two paths
+    are equal or nested."""
+    if not a or not b:
+        return True
+    for x in map(_norm, a):
+        for y in map(_norm, b):
+            if x == y or x.startswith(y + "/") or y.startswith(x + "/"):
+                return True
+    return False
+
+
+def _classify_skips(tickets, todo_ids, closed_set, running_ids=frozenset()):
     """Returns {id: reason} for every SKIPPED ticket, computed to a fixpoint
     for the transitive-skip rule (see module docstring, "Differs from
     SKILL.md Step 1a step 6")."""
@@ -177,7 +263,7 @@ def _classify_skips(tickets, todo_ids, closed_set):
         for b in t["blocked_by"]:
             if b in closed_set:
                 continue
-            if b not in todo_ids:
+            if b not in todo_ids and b not in running_ids:
                 skip_reason[tid] = f"blocked by #{b} (not closed)"
                 break
 
@@ -195,7 +281,7 @@ def _classify_skips(tickets, todo_ids, closed_set):
                 if b in closed_set:
                     continue
                 if b not in todo_ids:
-                    continue  # already covered by rule 2
+                    continue  # rule 2, or a RUNNING edge
                 if b in skip_reason:
                     skip_reason[tid] = f"blocker #{b} skipped"
                     changed = True
@@ -220,10 +306,16 @@ def _topological_order(tickets, active_ids, closed_set):
             continue
         unresolved[t["id"]] = [b for b in t["blocked_by"] if b not in closed_set]
 
-    indegree = {tid: len(unresolved[tid]) for tid in active_board_order}
+    # Kahn runs over INTERNAL edges only; a RUNNING edge (blocker not in
+    # todo) never makes a ticket a cycle member.
+    internal = {
+        tid: [b for b in unresolved[tid] if b in unresolved]
+        for tid in active_board_order
+    }
+    indegree = {tid: len(internal[tid]) for tid in active_board_order}
     dependents = {tid: [] for tid in active_board_order}
     for tid in active_board_order:
-        for b in unresolved[tid]:
+        for b in internal[tid]:
             dependents[b].append(tid)
 
     ready = [tid for tid in active_board_order if indegree[tid] == 0]
@@ -295,12 +387,21 @@ def main() -> int:
         return 1
 
     try:
-        tickets, closed_set = _parse(payload)
+        tickets, closed_set, parallel, running = _parse(payload)
     except InvalidInput as exc:
         print(f"error: {exc}")
         return 1
 
+    running_ids = {r["id"] for r in running}
+    running_ids_open = running_ids - closed_set
+
     if not tickets:
+        if running:
+            print("verdict: wait")
+            print("next: ")
+            print("wait: running " + " ".join(f"#{r['id']}" for r in running))
+            print("order: ")
+            return 3
         print("verdict: none")
         print("next: ")
         print("none: todo-empty")
@@ -308,7 +409,7 @@ def main() -> int:
         return 2
 
     todo_ids = {t["id"] for t in tickets}
-    skip_reason = _classify_skips(tickets, todo_ids, closed_set)
+    skip_reason = _classify_skips(tickets, todo_ids, closed_set, running_ids_open)
     active_ids = {t["id"] for t in tickets if t["id"] not in skip_reason}
 
     emitted, leftover, unresolved = _topological_order(tickets, active_ids, closed_set)
@@ -316,12 +417,47 @@ def main() -> int:
     leftover_set = set(leftover)
     cycles = _find_cycles(leftover, unresolved)
 
-    if order_ids:
-        print("verdict: dispatch")
-        print(f"next: #{order_ids[0]}")
+    # Candidates: tickets with no unresolved blocker; else the board-first
+    # cycle member that is not waiting on a running package.
+    candidates = [tid for tid in emitted if not unresolved[tid]]
+    if not candidates:
+        for tid in leftover:
+            if not any(b in running_ids_open for b in unresolved[tid]):
+                candidates = [tid]
+                break
+
+    paths_of = {t["id"]: t["paths"] for t in tickets}
+    for r in running:
+        paths_of[r["id"]] = r["paths"]
+    named = []
+    held = []
+    slots = parallel - len(running)
+    for tid in candidates:
+        if slots <= 0:
+            break
+        conflict = None
+        for other in [r["id"] for r in running] + named:
+            if _overlap(paths_of[tid], paths_of[other]):
+                conflict = other
+                break
+        if conflict is not None:
+            held.append(f"held: #{tid} overlaps #{conflict}")
+            continue
+        named.append(tid)
+        slots -= 1
+
+    if named:
+        verdict, code = "dispatch", 0
+    elif running:
+        verdict, code = "wait", 3
     else:
-        print("verdict: none")
-        print("next: ")
+        verdict, code = "none", 2
+
+    print(f"verdict: {verdict}")
+    print("next: " + " ".join(f"#{i}" for i in named))
+    if verdict == "wait":
+        print("wait: running " + " ".join(f"#{r['id']}" for r in running))
+    elif verdict == "none":
         print("none: all-skipped")
 
     print(f"order: {' '.join(f'#{i}' for i in order_ids)}")
@@ -342,7 +478,10 @@ def main() -> int:
         chain = " -> ".join(f"#{n}" for n in cycle_nodes)
         print(f"cycle: {chain}, processed in board order")
 
-    return 0 if order_ids else 2
+    for line in held:
+        print(line)
+
+    return code
 
 
 if __name__ == "__main__":

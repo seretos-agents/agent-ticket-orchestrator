@@ -24,6 +24,14 @@ l.282-289); missing, `""` or `none` means no chain. A leading
 `regression-chain:` prefix is stripped, members are split on `,`, each
 stripped of surrounding whitespace.
 
+Optional `paths` (#131): the bundler's per-ticket `paths` lists
+concatenated, a list of `{"path": "<file>", "role": "deliverable" |
+"accompanying"}`. Only `deliverable` entries are kept (stripped, deduped,
+first-seen order); if any remain the frame block ends with
+`footprint: a,b` after `not_proven:`. Absent key or no deliverable entry ->
+no line. Invalid: not a list, an entry not an object, `path` not a non-empty
+string or containing `,`/newline, `role` not one of the two values.
+
 Rules:
   - `ac_rewritten: no` iff `ac.strip() == "as-filed"`, else `yes`.
   - `premises` / `not_proven` = count of entries in `premise` /
@@ -92,6 +100,25 @@ def _parse_chain_members(chain_raw, project):
     return members
 
 
+def _footprint(payload):
+    raw = payload.get("paths", [])
+    if not isinstance(raw, list):
+        raise InvalidInput("paths must be a list")
+    result = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise InvalidInput("paths entries must be objects")
+        path = entry.get("path")
+        if not isinstance(path, str) or not path.strip() or "," in path or "\n" in path or "\r" in path:
+            raise InvalidInput(f"invalid path {path!r}")
+        role = entry.get("role")
+        if role not in ("deliverable", "accompanying"):
+            raise InvalidInput(f"role must be deliverable or accompanying, got {role!r}")
+        if role == "deliverable" and path.strip() not in result:
+            result.append(path.strip())
+    return result
+
+
 def render(payload):
     if not isinstance(payload, dict):
         raise InvalidInput("stdin is not a JSON object")
@@ -110,11 +137,15 @@ def render(payload):
     premises = _count_non_empty(premise)
     not_proven = _count_non_empty(unprovable_here)
 
+    footprint = _footprint(payload)
+    footprint_line = f"footprint: {','.join(footprint)}\n" if footprint else ""
+
     frame_block = (
         "<!-- gatekeeper:frame v1\n"
         f"ac_rewritten: {ac_rewritten}\n"
         f"premises: {premises}\n"
         f"not_proven: {not_proven}\n"
+        f"{footprint_line}"
         "-->\n"
     )
 
