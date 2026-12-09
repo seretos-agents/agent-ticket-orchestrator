@@ -1,7 +1,7 @@
 ---
 name: run
 disable-model-invocation: true
-description: Unattended night-shift runner — before enumerating, finishes any CI-green PR an earlier run left unmerged; then orders every open package in the board's Todo column by its blocked_by relations (a blocker also in Todo is processed first; a package whose blocker is still open elsewhere is skipped, left untouched in Todo, and reported), gives each its own worktree, hands it to agent-autonomous-developer in a separate claude -p process started from this skill's own turn, and merges the CI-green PR. A merge conflict gets one rebase-and-retry round (mechanical, absorbed here) before it escalates; a package that only died mid-CI-wait is checked directly (get_pr/list_pipeline_runs) before its retry is spent, never escalated for waiting alone; a blocked event, and a package that failed again with real findings after its retry, is triaged (a read-only subagent tries to answer it from ticket and code) before it costs a retry or a Question; branch protection, a missing permission, and an unresolved mergeability state comment on the ticket and escalate to Question; a project without pulls.merge is refused up front, before anything is touched. Sequential, no human in the loop, may run for hours. Installed per project; invoke as "/agent-ticket-orchestrator:run" from the project's main checkout (project_id=<id> overrides the repo-derived id).
+description: Unattended night-shift runner — before enumerating, finishes any CI-green PR an earlier run left unmerged; then orders every open package in the board's Todo column by its blocked_by relations (a blocker also in Todo is processed first; a package whose blocker is still open elsewhere is skipped, left untouched in Todo, and reported), gives each its own worktree, hands it to agent-autonomous-developer in a separate claude -p process started from this skill's own turn, and merges the CI-green PR. A merge conflict gets one rebase-and-retry round (mechanical, absorbed here) before it escalates; a package that only died mid-CI-wait is checked directly (get_pr/list_pipeline_runs) before its retry is spent, never escalated for waiting alone; a blocked event, and a package that failed again with real findings after its retry, is triaged (a read-only subagent tries to answer it from ticket and code) before it costs a retry or a Question; branch protection, a missing permission, and an unresolved mergeability state comment on the ticket and escalate to Question; a project without pulls.merge is refused up front, before anything is touched. Up to `parallel=<n>` packages at once (default 1); starts and merges stay one at a time. No human in the loop, may run for hours. Installed per project; invoke as "/agent-ticket-orchestrator:run" from the project's main checkout (project_id=<id> overrides the repo-derived id; parallel=<n> lets n package sessions run at once).
 ---
 
 # run — process every Todo package to a merged, CI-green PR
@@ -36,9 +36,17 @@ carry any project content in your context.
   configured ids `list_projects(fields="light")` returned — never pick one.
   Thread the resolved id into every MCP call and every subagent prompt. This
   skill reads `path`, `permissions` and `local_path` from the resolved entry.
-- **Inside a project there is no parallelism**: one package, one worktree,
-  one process at a time. Parallel `claude` starts race on `~/.claude.json`
-  and parallel worktrees race on shared services; the night is long enough.
+- `parallel=<n>` — **optional**, an integer ≥ 1, default `1`, passed as
+  `key=value` like `project_id=`. Up to n package sessions of this project
+  may be in flight at once, each in its own worktree. Three things stay
+  serial at every n: the launch lock in the session start script (step 2b)
+  serialises the starts; every merge, and every step 2c reaction, runs one
+  at a time in this main turn; and `todo-verdict.py` never names two
+  packages whose footprints overlap, nor one that overlaps a running
+  package. Whether the project's shared services and the machine can carry
+  n sessions is the owner's call, made by choosing n — you never raise it.
+  With `parallel` absent or `1` the run behaves exactly as a one-at-a-time
+  run: same calls, same order.
   Orchestration *across* projects (release chains, version bumps) is not this
   plugin's job — it runs one project's board.
 - Optional `model` for the package process (default `sonnet`), passed as
@@ -163,11 +171,24 @@ its input fresh on every iteration:
 2. For every blocker that is **not** itself in this Todo list, decide whether
    it is resolved (*When is a blocker resolved*, below). `closed` is the list
    of those that are.
-3. Pipe one JSON object, the Todo tickets in board order, to the script:
+3. **Only when n > 1**, read each Todo ticket's footprint. Scan the headings
+   with
+   `list_comments(project_id, ticket_id=p, order="desc", limit=20, body_max_chars=200)`,
+   take the newest comment headed `## Frame (gatekeeper)`, and fetch that one
+   comment with `get_comment(project_id, comment_id=<its id>, ticket_id=p)`.
+   Its `<!-- gatekeeper:frame v1 … -->` block may carry a
+   `footprint: <path>,<path>` line — read it with the same dumb `key: value`
+   reader as `adev:event` and split the value on `,`. No frame comment, no
+   block, or no `footprint:` line → `[]`. Pass `[]` as it is: the script
+   treats an empty footprint as overlapping everything, so that package only
+   ever runs alone. At n = 1 make none of these reads.
+4. Pipe one JSON object, the Todo tickets in board order, to the script:
 
    ```
-   {"todo": [{"id": <p>, "blocked_by": [<b>, …], "skip": "<reason or empty>"}, …],
-    "closed": [<b>, …]}
+   {"todo": [{"id": <p>, "blocked_by": [<b>, …], "skip": "<reason or empty>", "paths": [<path>, …]}, …],
+    "closed": [<b>, …],
+    "parallel": <n>,
+    "running": [{"id": <r>, "paths": [<path>, …]}, …]}
    ```
 
    ```
@@ -175,7 +196,16 @@ its input fresh on every iteration:
    ```
 
    `skip` is the ticket's reason from this run's **skip set** (step 2, below),
-   verbatim, or `""` when it has none.
+   verbatim, or `""` when it has none. `paths` on a Todo entry is the
+   footprint from item 3; leave the key out at n = 1. `parallel` is this
+   run's n. `running` is the **in-flight set**: every package whose package
+   session, or gatekeeper split session, this run started and whose 2c
+   reaction is not finished yet — `[]` when there is none. A running
+   package's `paths` are the ones it was passed with in the verdict that
+   named it; do not read them again. Leave every in-flight package out of
+   `todo`, even when Step 1 listed it: a gatekeeper split session can put its
+   original back in Todo before you have read its outcome, and the script
+   rejects an id that is in both lists.
 
 The script orders the Todo tickets topologically over their `blocked_by`
 edges with a board-order tie-break, and nothing else — no priority, no size.
@@ -186,17 +216,25 @@ run and never drops a package — it is a human's ten-second fix on the board.
 
 Read its exit code and its stdout (`key: value` lines):
 
-- **Exit 0** (`verdict: dispatch`) → the package to process next is the one
-  named by `next: #<id>`. Go to step 2 with it.
+- **Exit 0** (`verdict: dispatch`) → `next:` names the packages to start
+  now, space-separated (`next: #<id>`, or `next: #<id> #<id>` at n > 1).
+  Go to step 2 with all of them, in the printed order.
+- **Exit 3** (`verdict: wait`, with `wait: running #<id> …`) → nothing can
+  start now, but packages are in flight. The loop goes on: wait for a
+  completion notification (step 2, *The loop*).
 - **Exit 2** (`verdict: none`, with `none: todo-empty` or `none: all-skipped`)
-  → nothing in Todo can run. The loop ends; go to Step 3.
+  → nothing in Todo can run and nothing is running. The loop ends; go to
+  Step 3.
 - **Exit 1** (`error: …`, no `verdict:` line) → there is no verdict. Record
   `todo-verdict error: <the error line>` for the report and end the loop; go
-  to Step 3. Never work out an order yourself instead.
+  to Step 3. Never work out an order yourself instead. If packages are still
+  in flight, start nothing more, but finish them first: wait for each one's
+  completion notification and run its 2c reaction to the end, then go to
+  Step 3.
 
-Act on `next:` alone. The `order:`, `ticket:` and `cycle:` lines are
-diagnostics, never a queue to walk: after the next package's terminal event
-the whole picture may have changed, and only a fresh verdict knows.
+Act on `next:` alone. The `order:`, `ticket:`, `cycle:` and `held:` lines are
+diagnostics, never a queue to walk: after any package's reaction in 2c the
+whole picture may have changed, and only a fresh verdict knows.
 
 - A `ticket: #<id> skipped: <reason>` line → do not move its card; it stays in
   **Todo**. Keep `skipped: <reason>` as that ticket's report note until a
@@ -205,6 +243,10 @@ the whole picture may have changed, and only a fresh verdict knows.
   with that outcome instead.
 - A `cycle: #a -> #b -> #a, processed in board order` line → record it for the
   report, once per distinct line across the run.
+- A `held: #<id> overlaps #<other>` line (only at n > 1) → the ticket is
+  runnable but shares paths with a package in flight or one named beside it,
+  so it waits for a later verdict. Do not move its card. Record the line for
+  the report, once per distinct line across the run.
 
 Reading a blocker's ticket by id is not "touching Backlog or Planned". That
 rule forbids *selecting candidates from* and *writing to* those columns; it
@@ -239,24 +281,54 @@ open blocker per loop iteration; nothing here polls or waits.
 
 ### 2. Per package, sequentially
 
+"Sequentially" means that each package's reaction in 2c runs to its end, one
+package at a time, in this main turn. It does not mean one package in flight:
+up to n package sessions (`parallel=<n>`) may run at once, each started only
+because a verdict named it.
+
 **The loop.** Steps 1, 1a and 2 repeat until a verdict ends them:
 
 1. Step 1 — read Todo.
 2. Step 1a — build the input, run `todo-verdict.py`. Exit 2 or exit 1 → leave
-   the loop, go to Step 3.
-3. Exit 0 → process the package named by `next:` through 2a–2d below, until
-   its reaction in 2c is finished: merged and closed, moved to Question, or
-   handed to a gatekeeper split session whose outcome you have read.
-4. Back to 1.
+   the loop, go to Step 3 (exit 1 with packages in flight: finish them first,
+   as Step 1a says).
+3. Exit 0 → run 2a and 2b for **each** id in `next:`, in the printed order,
+   one start after the other. Each started package joins the in-flight set.
+   If one of them joins the skip set instead of starting (2a, or the session
+   ceiling below), start none of the ids after it from this `next:`:
+   go back to 1 at once — the fresh verdict, with that package in the skip set
+   and the started ones in `running`, names what to start next. When the list
+   is through, wait for a completion notification (*Waiting rule*).
+4. Exit 3 → wait for a completion notification (*Waiting rule*).
+5. A completion notification names the session that ended. Run 2c for that
+   package, to the end of its reaction — after a gatekeeper split session,
+   from step 4 of 2c's triage item 3. If several notifications are pending,
+   take them one at a time: never two 2c reactions, and never two merges, at
+   once. When 2c re-dispatches the package (the failed retry, a triage
+   answer, the rebase retry), the new session keeps the package in the
+   in-flight set: react no further for now and go on with item 6; the new
+   session's own notification brings you back here, to 2c from the top. A
+   gatekeeper split session also keeps the package in flight, until its
+   notification has come and you have read its outcome (2c, triage item 3).
+   The package leaves the set when its reaction is finished: merged and
+   closed, moved to Question, or split and back in Todo.
+6. Back to 1 — but when n packages are in flight, no verdict can name
+   anything: skip Steps 1 and 1a and wait for the next completion
+   notification (item 5) instead.
+
+At n = 1 this is the one-at-a-time order: one verdict, one start, one wait, that
+package's whole 2c including its re-dispatches, then the next Todo read.
 
 The loop continues or ends on the script's exit code alone. Never end it
 because the ticket or comment history looks finished, and never keep going
 from an `order:` line you read earlier — each iteration's verdict replaces the
-last one. A package processed in this run is out of Todo afterwards (closed,
-in Question, or in Doing), so it is not named again, with one exception: after
-a gatekeeper split (2c) the original and its new code half are both back in
-Todo, and a later verdict names each of them once it is runnable — the code
-half first, the original once the code half is closed.
+last one. Exit 3 is not an end: it means wait. A package in flight is in
+`running`, never in `todo`, so it is not named twice. A package processed in
+this run is out of Todo afterwards (closed, in Question, or in Doing), so it
+is not named again, with one exception: after a gatekeeper split (2c) the
+original and its new code half are both back in Todo, and a later verdict
+names each of them once it is runnable — the code half first, the original
+once the code half is closed.
 
 **The run's skip set.** Some packages are given up on at dispatch time, in 2a:
 `prose lane not installed`, `branch check failed: <error line>`. Add such a
@@ -268,23 +340,26 @@ reason as `skip` on every later verdict of this run, and the verdict is then
 run again at once, without dispatching anything — the script reports the
 package as `skipped: <reason>` and skips its dependents with it.
 
-**Why strictly one at a time, merge before next:** every package's PR is
-merged by you on `ci-green` *before* the next package's worktree is created,
-and that worktree is cut from the **post-merge** default branch
-(`worktree_create` fetches `origin` first). So at no point do two open PRs
-coexist, and a later package can never conflict with an earlier one — the
-conflict that a human would otherwise inherit after merging PR 1 of 3 cannot
-arise. This guarantee only holds while `run` merges itself, which is why
-Precondition 3 refuses a project with `pulls.merge: false` instead of letting
-packages pile up unmerged. It is stated here so nobody "fixes" it by
-parallelising.
+**Why merges stay serial.** You merge every `ci-green` PR yourself, in this
+main turn, one at a time, so each merge lands on a default branch that
+already holds the previous one. At n = 1 the old guarantee still holds: the
+package's PR merges before the next worktree is cut from the **post-merge**
+default branch (`worktree_create` fetches `origin` first), so no two open
+PRs coexist. At n > 1 they do: a sibling's merge can leave a package's open
+PR `dirty` or `behind`. That is the rebase retry of 2c — mechanical, not a
+Question. Footprint holding keeps textual overlap rare, because
+`todo-verdict.py` never runs two packages whose deliverable paths overlap.
+All of this holds only while `run` merges itself, which is why Precondition 3
+refuses a project with `pulls.merge: false` instead of letting packages pile
+up unmerged.
 
-The guarantee is only worth something if it is **verified**, not assumed —
-step **a** below checks the previous package actually cleared before cutting
-the next worktree. When it did not, `run` does not stop the night for it: it
-proceeds and records the violation, because the merge-outcome classification
-in 2c is exactly what absorbs the resulting conflicts. See *Merge outcomes
-are classified, and a conflict is a retry* below.
+What a worktree's base is missing is **verified**, not assumed — step **a**
+below checks the packages this run finished handling but did not close
+before it cuts the next worktree. When one of them left a PR open, `run` does
+not stop the night for it: it proceeds and records it, because the
+merge-outcome classification in 2c is exactly what absorbs the resulting
+conflicts. See *Merge outcomes are classified, and a conflict is a retry*
+below.
 
 **a. Claim + worktree.**
 
@@ -312,27 +387,34 @@ verdict again (step 2, *The run's skip set*). A session
 started on a skill that does not exist would burn the `failed` retry and end
 in Question for something a human fixes with one settings line.
 
-**Gate on the previous package — verify, do not assume.** Here "previous
-package" means the package this run processed just before this one — the one
-the previous loop iteration dispatched, not the one before it in board order.
-Skip this for the first package processed in the run (Step 0's pre-flight
-already swept every carried-over `pkg/*` PR).
+**Gate on the previous packages — verify, do not assume.** "Previous
+packages" here are the packages whose 2c reaction this run has finished but
+which are **not closed**: those it left in Question, or in Doing, that may
+still have an open PR. A package in flight is not one of them — its PR is
+expected to be open. Skip this gate while there is none (Step 0's pre-flight
+already swept every carried-over `pkg/*` PR), so the run's first start never
+runs it.
 
 ```
-still_open = list_prs(project_id, status="open", head="pkg/<prev id>-<prev slug>", limit=5)
+open_prs = list_prs(project_id, status="open", omit_body=True, omit_nulls=True, limit=50)
 ```
 
-- **empty** → proceed; either the previous package merged, or it never opened
-  a PR (`blocked`/`failed` before Phase 5) — either way this worktree's base
-  is honest.
-- **not empty**, and the previous package's latest event is `ci-green` → one
-  more merge attempt, the full 2c classification below, before continuing.
-  If it merges, proceed normally.
-- **not empty** and it still will not merge → **continue anyway**, and record
-  `sequencing: package <n-1> left PR #<x> open` in the report exactly once.
-  From here the run knowingly cuts this worktree from a base that lacks
-  `<n-1>`; the conflict retry in 2c handles the fallout. Do not stop the run,
-  do not skip the remaining packages, and do not "fix" this by parallelising.
+Keep the entries whose head branch starts with `pkg/<id>-` for one of those
+packages. For each one kept:
+
+- **none kept** → proceed; each of them either never opened a PR
+  (`blocked`/`failed` before Phase 5) or no longer has one open — either way
+  this worktree's base is honest.
+- **kept**, and that package's latest event is `ci-green` → one more merge
+  attempt, the full 2c classification below, before continuing — at most once
+  per package across the run; a later gate treats it as the next case. If it
+  merges, proceed normally.
+- **kept** and it still will not merge, or its latest event is not
+  `ci-green` → **continue anyway**, and record
+  `sequencing: package <id> left PR #<x> open` in the report, once per
+  package across the run. From here the run knowingly cuts this worktree from
+  a base that lacks `<id>`; the conflict retry in 2c handles the fallout. Do
+  not stop the run and do not skip the remaining packages.
 
 - Branch name: `pkg/<id>-<slug>` (slug = title, lower-case, `[^a-z0-9]+` → `-`,
   trimmed, max 40 chars).
@@ -398,10 +480,13 @@ and the 2a gate — is the same for both lanes. A re-dispatch of a package
 The script owns the mechanics (run directory, launch lock around the start,
 stream/stderr files, exit marker — see its header) and prints `RUNDIR=…`
 first, then `COST_USD=<v>`, `DURATION_MS=<v>` and `TURNS=<v>`, and
-`EXIT=<code>` last. Then **stop and wait for the completion
-notification**, as described in the *Waiting rule* below. Do not poll the ticket, do not read the stream, do not start
-a second package. CI rounds and three review rounds all
-happen inside that process; hours are normal.
+`EXIT=<code>` last. Then go on with the next id of the same `next:`; once
+the last one is started, **stop and wait for a completion notification**, as
+described in the *Waiting rule* below. Do not poll the ticket and do not read
+the stream. Start only what a verdict's `next:` named, or what a 2c reaction
+itself starts for its own package (a re-dispatch, the split session); while
+sessions run, start nothing else. CI rounds and three review rounds all happen inside that
+process; hours are normal.
 
 **Keep this session's three values.** From the completion notification's
 output, take the values of `COST_USD=`, `DURATION_MS=` and `TURNS=` for this
@@ -569,9 +654,10 @@ This procedure runs for **a `blocked` event, or a `failed` event whose failed ve
       ```
 
       It runs the gatekeeper on this one ticket, from the main checkout, with the two arguments
-      that let it file the code half and move both tickets to Todo. Then stop and wait for the
-      completion notification exactly as in step 2b. While it runs, the gatekeeper is the
-      ticket's one writer: you do not comment on it or move it.
+      that let it file the code half and move both tickets to Todo. The package stays in the
+      in-flight set; go on with the loop (step 2, *The loop*, item 6), and continue with item 4
+      below when this session's completion notification arrives. While it runs, the gatekeeper
+      is the ticket's one writer: you do not comment on it or move it.
    4. Scan the headings with
       `list_comments(project_id, ticket_id=<package>, order="desc", limit=20, body_max_chars=200)`.
       For a `## Lane split (gatekeeper)` comment **newer than your `## Blocked triage (run)`
@@ -580,8 +666,8 @@ This procedure runs for **a `blocked` event, or a `failed` event whose failed ve
       `gatekeeper:lane` block carries `code_ticket: #<n>`, the split landed: record the note
       `split: code half #<n>` for the original. The split session has already put both
       tickets where they belong (Todo, or Question when the gatekeeper had to ask); you move
-      neither. Return to the top of the loop (step 2, *The loop*): the next verdict decides
-      what runs. The original carries `blocked_by` its code half, so the verdict names the
+      neither. The original leaves the in-flight set; return to the top of the loop (step 2,
+      *The loop*): the next verdict decides what runs. The original carries `blocked_by` its code half, so the verdict names the
       code half first and the original only once the code half is closed.
    5. No such comment, or its block carries no `code_ticket:` → `add_comment` with one line — *"Escalated: the gatekeeper split session
       ended without a lane split — see the `triage:split` block above."* — followed by the block of
@@ -700,12 +786,17 @@ you. Build its input from the ticket and from what you know of this run, one fie
   finds a `## Blocked triage (run)` comment posted in this run, otherwise `false`.
 - `sessions` — how many package sessions this package has had in this run, this one included
   (the rebase retry and every `attempt+1` count; the gatekeeper split session does not).
+- `parallel` — this run's n.
+- `rebase_sessions` — how many of those `sessions` were rebase-retry sessions (`0` or `1`).
 
 Pipe the one JSON object to the script:
 
 ```
-{"failures": <n>, "terminal": "failed|none", "rounds": "<rounds verbatim>", "triage_spent": <true|false>, "sessions": <n>}
+{"failures": <n>, "terminal": "failed|none", "rounds": "<rounds verbatim>", "triage_spent": <true|false>, "sessions": <n>, "parallel": <n>, "rebase_sessions": <k>}
 ```
+
+The session ceiling is the script's: it applies the one that fits `parallel` and
+`rebase_sessions`, and you never compare `sessions` against a number yourself.
 
 ```
 python "${CLAUDE_PLUGIN_ROOT}/scripts/run/failed-verdict.py"
@@ -730,7 +821,9 @@ weighs its inputs is the script's, not yours to re-derive:
   reaction, with the `error:` line in the comment in place of the `reason:` line. Never work out
   a verdict yourself instead.
 
-**The rebase retry.** One attempt, once per package per run — a budget
+**The rebase retry.** One attempt, once per package per run, at every n — a
+package that a second sibling merge leaves `dirty`/`behind` after its rebase
+session goes to Question as `merge-conflict` (item 3, below). It is a budget
 independent of the `failed`-retry budget above and the triage-driven
 re-dispatch a `blocked` event, or a `failed` event the failed verdict sends to
 triage, can trigger (see *Merge outcomes are classified,
@@ -752,8 +845,8 @@ and a conflict is a retry* below for why they do not share a counter).
    itself on the branch (an open PR plus green CI on this exact HEAD plus a
    base that moved means "repair only" to it — see the lower plugin's
    `AGENTS.md`, "Phase 0 orients on the branch instead of taking a
-   parameter"). Then stop and wait for the completion notification, exactly
-   as step 2b. A repair session is short but goes through the CI gate as well — budget
+   parameter"). The package stays in flight; its completion notification
+   brings you back to item 3 (step 2, *The loop*, item 5). A repair session is short but goes through the CI gate as well — budget
    the same 45-minute rounds.
 3. **React to the new latest event.**
    - `ci-green` → back to the top of the `ci-green` row: `merge_pr(…, response="light")`, verify
@@ -848,10 +941,12 @@ in a verdict — `skipped: blocked by #<b> (not closed)`,
 (`skipped: prose lane not installed`,
 `skipped: branch check failed: <error line>`,
 `skipped: session ceiling reached`).
-Above the table, one line per carried-over PR found by the Step 0 pre-flight,
-one line per sequencing violation observed during the run, each distinct
-`cycle: #a -> #b -> #a, processed in board order` line a verdict printed, and
-the `todo-verdict error: <line>` line when a verdict failed and ended the loop
+Above the table, first the line `parallel: <n>` with this run's n, then one
+line per carried-over PR found by the Step 0 pre-flight, one line per
+`sequencing:` record of the 2a gate, each distinct
+`cycle: #a -> #b -> #a, processed in board order` line a verdict printed, each
+distinct `held: #<id> overlaps #<other>` line a verdict printed, and the
+`todo-verdict error: <line>` line when a verdict failed and ended the loop
 early — all named above.
 
 The run is **SUCCESS only if every package reached Done**. Anything else is
@@ -870,8 +965,10 @@ waits on is the completion notification of a `claude -p` process it
 started itself: a package session (step 2b), or the one gatekeeper split
 session of step 2c. Everything slower than that (CI rounds of up to 45
 minutes, three review rounds) happens *inside* that process. So a single
-package can occupy you for hours; that is fine. Do not start a second
-package to "use the time".
+package can occupy you for hours; that is fine. While sessions run, wait on
+the completion notification of each one in flight, and start only what a
+verdict names (step 2, *The loop*) — never an extra package to "use the
+time".
 
 The completion notification is the wake. If a fallback wake-up is scheduled at all while a package session
 runs, it is 3600 s, never shorter, and it is not a poll: it reads nothing.
@@ -939,9 +1036,9 @@ itself. See *Merge outcomes are classified, and a conflict is a retry* below.
 (PR #14) but sat behind a stale `Question` escalation left over from before
 `--max-budget-usd` was removed, so it never merged. Because #4 never merged,
 package #5's worktree was cut from the **old** default branch and ran its
-full cycle in parallel with #4's still-open PR — the "never two open PRs"
-guarantee (see § 2's rationale) silently did not hold, because nothing checked
-it. A human merged #14 by hand; #5 then also reached `ci-green` (PR #16), but
+full cycle in parallel with #4's still-open PR — the one-at-a-time run's
+"never two open PRs" guarantee (see *Why merges stay serial* in § 2) silently
+did not hold, because nothing checked it. A human merged #14 by hand; #5 then also reached `ci-green` (PR #16), but
 by then the base had moved and PR #16 came back `mergeable_state: dirty`. The
 only reaction available under the old contract was to park #16 and
 report `merge-failed` — a dead end that needed a human to rebase it by hand,
@@ -952,9 +1049,9 @@ Three changes close that hole, all documented at their point of use above:
 - **Step 0's pre-flight** finishes any `ci-green` package an earlier run left
   unmerged, *before* enumerating Todo — the exact situation package #4 was
   stuck in.
-- **Step 2a's gate** verifies the previous package actually cleared before
-  cutting the next worktree, instead of assuming the sequencing guarantee
-  held.
+- **Step 2a's gate** verifies, before cutting the next worktree, that the
+  packages this run handled but did not close left no open PR behind,
+  instead of assuming they did not.
 - **Step 2c's merge-outcome classification** tells a conflict (mechanical,
   this system's job) apart from branch protection, a missing permission, or
   an unresolved state (all still a human's job), and gives the conflict case
@@ -1024,7 +1121,10 @@ as an ordinary retry, just `attempt+1`.
 - **Project id comes from the repo's `origin`** (or an explicit argument) and is
   threaded into every call; it is never guessed from a name. Every write goes to that one
   project: a project a triage answer names is reported in a comment, never written to.
-- **Sequential.** One package at a time, one process at a time.
+- **Starts and merges are serial.** Up to n package sessions in flight
+  (`parallel=<n>`, default 1), but never two starts or two merges at once,
+  and never two packages with overlapping footprints at once — the verdict
+  decides which run together, never you.
 - **The lane is a label, and it only picks the entry.** `lane:prose` →
   `--lane prose`; no label → no flag. Never decide a lane yourself, never
   pass a skill name to the script, and never branch on the lane anywhere else.
@@ -1040,8 +1140,9 @@ as an ordinary retry, just `attempt+1`.
   escalated.** It stays in Todo and is picked up by the first verdict that
   reports it runnable — later in this run when this run closes its blocker,
   otherwise in a later run. See *1a. Order Todo by dependency*.
-- **The loop runs on `todo-verdict.py`'s exit code.** Exit 0 dispatches
-  `next:`, exit 2 or exit 1 ends it. Never continue or stop on a judgement
+- **The loop runs on `todo-verdict.py`'s exit code.** Exit 0 starts every
+  id in `next:`, exit 3 waits for a completion notification, exit 2 or exit 1
+  ends it. Never continue or stop on a judgement
   from ticket or comment history, and never walk a stored `order:` line.
 - **A dependency cycle never stops the night.** Report it, process the
   cycle's members in board order after everything else, continue.

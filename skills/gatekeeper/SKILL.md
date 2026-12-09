@@ -945,6 +945,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/gatekeeper/render-machine-blocks.py"
  "ac": "<the frame's ac value, verbatim>",
  "premise": [every collected premise value, verbatim; [] when absent],
  "unprovable_here": [every collected unprovable_here value, verbatim; [] when absent],
+ "paths": [every `paths` entry of every ticket in this package, from the bundler's JSON, unchanged],
  "chain": "<the frame's chain value, verbatim>"}
 ```
 
@@ -953,6 +954,14 @@ frame comment: the script then prints the `gatekeeper:frame v1` block alone,
 so the `gatekeeper:chain v1` block appears once, on the chain comment. The
 values are the package's own frame values — the same ones that comment's
 prose lines are rendered from.
+
+`paths` is the package's footprint for `run`: concatenate the `{path, role}`
+entries of all its tickets exactly as the bundler returned them, and filter
+nothing — the script keeps the `deliverable` ones and writes them into the
+frame block as a `footprint:` line. With an empty list, or no `paths` key, the
+block gets no such line, and a `run` with `parallel=<n>` above 1 then runs
+the package alone. In the split session (`single_ticket=`) no bundler runs,
+so pass no `paths` key.
 
 - **Exit 0.** Append stdout verbatim, after one blank line, as the last lines
   of the comment body — below `Object by replying on this ticket.`, or below
