@@ -282,3 +282,73 @@ def test_chain_cross_repo_member_without_project_is_valid():
     assert result.stdout == expected, (
         f"stdout={result.stdout!r} stderr={result.stderr!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# #131 -- footprint from the bundler's per-ticket paths
+# ---------------------------------------------------------------------------
+
+def test_footprint_line_from_deliverable_paths():
+    result = run_script(base_payload(paths=[
+        {"path": "scripts/a.py", "role": "deliverable"},
+        {"path": "AGENTS.md", "role": "accompanying"},
+        {"path": "scripts/a.py", "role": "deliverable"},
+    ]))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        "<!-- gatekeeper:frame v1\n"
+        "ac_rewritten: yes\n"
+        "premises: 0\n"
+        "not_proven: 0\n"
+        "footprint: scripts/a.py\n"
+        "-->\n"
+    ), f"stdout={result.stdout!r} stderr={result.stderr!r}"
+
+
+def test_footprint_joins_several_paths_in_first_seen_order():
+    result = run_script(base_payload(paths=[
+        {"path": " b/y.py ", "role": "deliverable"},
+        {"path": "a/x.py", "role": "deliverable"},
+    ]))
+    assert "footprint: b/y.py,a/x.py\n-->\n" in result.stdout, result.stdout
+
+
+def test_footprint_precedes_chain_block_untouched():
+    result = run_script(base_payload(
+        chain="regression-chain:#90",
+        paths=[{"path": "a.py", "role": "deliverable"}],
+    ))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith(
+        "footprint: a.py\n-->\n\n" + chain_block("o/r#90")
+    ), result.stdout
+
+
+def test_no_footprint_line_without_deliverable_paths():
+    for paths in (None, [], [{"path": "AGENTS.md", "role": "accompanying"}]):
+        payload = base_payload()
+        if paths is not None:
+            payload["paths"] = paths
+        result = run_script(payload)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == frame_block("yes", 0, 0), (paths, result.stdout)
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        "a.py",
+        ["a.py"],
+        [{"path": "", "role": "deliverable"}],
+        [{"path": 5, "role": "deliverable"}],
+        [{"path": "a,b", "role": "deliverable"}],
+        [{"path": "a\nb", "role": "deliverable"}],
+        [{"path": "a.py", "role": "other"}],
+        [{"path": "a.py"}],
+    ],
+)
+def test_invalid_paths_exit_1_with_empty_stdout(paths):
+    result = run_script(base_payload(paths=paths))
+    assert result.returncode == 1, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    assert result.stdout == ""
+    assert result.stderr.startswith("error:"), result.stderr

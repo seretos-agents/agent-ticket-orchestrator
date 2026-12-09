@@ -475,3 +475,189 @@ def test_invalid_input_exits_1(payload, label):
         f"[{label}] invalid input must never print a 'verdict:' line: "
         f"stdout={result.stdout!r}"
     )
+
+
+# --- #131: parallel run ------------------------------------------------------
+
+def test_parallel_two_disjoint_footprints_both_named():
+    result = run_verdict({
+        "todo": [{"id": 1, "paths": ["src/a"]}, {"id": 2, "paths": ["src/b"]}],
+        "parallel": 2,
+    })
+    ctx = f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    assert line_value(result.stdout, "verdict") == "dispatch", ctx
+    assert line_value(result.stdout, "next") == "#1 #2", ctx
+    assert not lines_with_prefix(result.stdout, "held:"), ctx
+    assert result.returncode == 0, ctx
+
+
+def test_parallel_three_with_one_running_has_two_free_slots():
+    result = run_verdict({
+        "todo": [{"id": 1, "paths": ["a"]}, {"id": 2, "paths": ["b"]},
+                 {"id": 3, "paths": ["c"]}],
+        "running": [{"id": 9, "paths": ["z"]}],
+        "parallel": 3,
+    })
+    assert line_value(result.stdout, "next") == "#1 #2", result.stdout
+    assert result.returncode == 0
+
+
+def test_full_slots_means_wait():
+    result = run_verdict({
+        "todo": [{"id": 1, "paths": ["a"]}],
+        "running": [{"id": 9, "paths": ["z"]}],
+        "parallel": 1,
+    })
+    assert line_value(result.stdout, "verdict") == "wait", result.stdout
+    assert line_value(result.stdout, "wait") == "running #9", result.stdout
+    assert result.returncode == 3
+
+
+def test_overlapping_footprints_held_then_named():
+    first = run_verdict({
+        "todo": [{"id": 1, "paths": ["src/x"]}, {"id": 2, "paths": ["src/x/y.py"]}],
+        "parallel": 2,
+    })
+    assert line_value(first.stdout, "next") == "#1", first.stdout
+    assert "held: #2 overlaps #1" in first.stdout.splitlines(), first.stdout
+    assert first.returncode == 0
+
+    second = run_verdict({
+        "todo": [{"id": 2, "paths": ["src/x/y.py"]}],
+        "running": [{"id": 1, "paths": ["src/x"]}],
+        "parallel": 2,
+    })
+    assert line_value(second.stdout, "verdict") == "wait", second.stdout
+    assert "held: #2 overlaps #1" in second.stdout.splitlines(), second.stdout
+    assert second.returncode == 3
+
+    third = run_verdict({
+        "todo": [{"id": 2, "paths": ["src/x/y.py"]}],
+        "running": [],
+        "parallel": 2,
+    })
+    assert line_value(third.stdout, "next") == "#2", third.stdout
+    assert third.returncode == 0
+
+
+def test_equal_paths_overlap():
+    result = run_verdict({
+        "todo": [{"id": 1, "paths": ["a.py"]}, {"id": 2, "paths": ["a.py"]}],
+        "parallel": 2,
+    })
+    assert line_value(result.stdout, "next") == "#1", result.stdout
+    assert "held: #2 overlaps #1" in result.stdout.splitlines()
+
+
+def test_sibling_with_common_string_prefix_does_not_overlap():
+    result = run_verdict({
+        "todo": [{"id": 1, "paths": ["src/a"]}, {"id": 2, "paths": ["src/ab"]}],
+        "parallel": 2,
+    })
+    assert line_value(result.stdout, "next") == "#1 #2", result.stdout
+
+
+def test_paths_are_normalised_before_comparison():
+    result = run_verdict({
+        "todo": [{"id": 1, "paths": ["src\\x\\"]}, {"id": 2, "paths": ["./src/x/y.py"]}],
+        "parallel": 2,
+    })
+    assert line_value(result.stdout, "next") == "#1", result.stdout
+    assert "held: #2 overlaps #1" in result.stdout.splitlines()
+
+
+def test_empty_footprint_overlaps_everything():
+    running = run_verdict({
+        "todo": [{"id": 2}],
+        "running": [{"id": 1, "paths": ["a"]}],
+        "parallel": 2,
+    })
+    assert line_value(running.stdout, "verdict") == "wait", running.stdout
+    assert "held: #2 overlaps #1" in running.stdout.splitlines()
+
+    among = run_verdict({
+        "todo": [{"id": 1}, {"id": 2, "paths": ["b"]}],
+        "parallel": 2,
+    })
+    assert line_value(among.stdout, "next") == "#1", among.stdout
+    assert "held: #2 overlaps #1" in among.stdout.splitlines()
+
+
+def test_dependent_of_running_package_waits_then_runs():
+    waiting = run_verdict({
+        "todo": [{"id": 2, "blocked_by": [1], "paths": ["b"]}],
+        "running": [{"id": 1, "paths": ["a"]}],
+        "parallel": 2,
+    })
+    ctx = f"stdout={waiting.stdout!r}"
+    assert "ticket: #2 waiting on #1" in waiting.stdout.splitlines(), ctx
+    assert "skipped" not in waiting.stdout, ctx
+    assert line_value(waiting.stdout, "verdict") == "wait", ctx
+    assert waiting.returncode == 3, ctx
+
+    ready = run_verdict({
+        "todo": [{"id": 2, "blocked_by": [1], "paths": ["b"]}],
+        "running": [],
+        "closed": [1],
+        "parallel": 2,
+    })
+    assert line_value(ready.stdout, "next") == "#2", ready.stdout
+    assert ready.returncode == 0
+
+
+def test_transitive_dependent_of_running_package_waits_not_cycle():
+    result = run_verdict({
+        "todo": [{"id": 2, "blocked_by": [1]}, {"id": 3, "blocked_by": [2]}],
+        "running": [{"id": 1, "paths": ["a"]}],
+        "parallel": 2,
+    })
+    assert "ticket: #3 waiting on #2" in result.stdout.splitlines(), result.stdout
+    assert "cycle" not in result.stdout, result.stdout
+    assert "skipped" not in result.stdout, result.stdout
+    assert result.returncode == 3
+
+
+def test_only_running_package_means_wait_exit_3():
+    result = run_verdict({"todo": [], "running": [{"id": 4}], "parallel": 2})
+    ctx = f"stdout={result.stdout!r}"
+    assert line_value(result.stdout, "verdict") == "wait", ctx
+    assert line_value(result.stdout, "wait") == "running #4", ctx
+    assert not lines_with_prefix(result.stdout, "none:"), ctx
+    assert result.returncode == 3, ctx
+
+
+def test_nothing_running_and_empty_todo_still_exit_2():
+    result = run_verdict({"todo": [], "parallel": 2})
+    assert line_value(result.stdout, "verdict") == "none"
+    assert result.returncode == 2
+
+
+def test_running_with_all_skipped_todo_is_wait_not_none():
+    result = run_verdict({
+        "todo": [{"id": 1, "skip": "r"}],
+        "running": [{"id": 4, "paths": ["a"]}],
+        "parallel": 2,
+    })
+    assert line_value(result.stdout, "verdict") == "wait", result.stdout
+    assert result.returncode == 3
+
+
+@pytest.mark.parametrize(
+    "payload,label",
+    [
+        ({"todo": [], "parallel": 0}, "parallel zero"),
+        ({"todo": [], "parallel": True}, "parallel bool"),
+        ({"todo": [], "parallel": "2"}, "parallel string"),
+        ({"todo": [{"id": 1}], "running": [{"id": 1}]}, "running id also in todo"),
+        ({"todo": [], "running": [{"id": 1}, {"id": 1}]}, "duplicate running id"),
+        ({"todo": [], "running": 3}, "running not a list"),
+        ({"todo": [{"id": 1, "paths": "a"}]}, "paths not a list"),
+        ({"todo": [{"id": 1, "paths": [""]}]}, "empty path string"),
+        ({"todo": [], "running": [{"id": 1, "paths": [5]}]}, "running path not string"),
+    ],
+)
+def test_invalid_parallel_input_exits_1(payload, label):
+    result = run_verdict(payload)
+    assert result.returncode == 1, f"[{label}] {result.stdout!r} {result.stderr!r}"
+    assert lines_with_prefix(result.stdout, "error:"), label
+    assert not lines_with_prefix(result.stdout, "verdict:"), label
