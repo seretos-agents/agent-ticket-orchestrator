@@ -26,8 +26,8 @@ Decisions answering the plan-critic's notes:
     can then: <observable> (serves #9, #14) · 2. ..."), copied below;
   * the latest reply that NAMES a choice decides (a later "thanks" does not
     cancel an earlier "option a"; a later "actually option b" does);
-  * a reply is a human comment: comments carrying a machine block, a
-    "(gatekeeper)"/"(run)" heading or the `#ai-generated` marker never count;
+  * a reply is any comment without a machine block or a "(gatekeeper)"/"(run)"
+    heading; `#ai-generated` comments count (#130);
   * an applied-record is any `gatekeeper:oversized v1` block with a
     `created:` key for the same pair (its value may be `none` when the cut
     only re-scoped the two existing tickets), so the cut happens once.
@@ -198,9 +198,10 @@ def test_no_reply_is_nothing():
     "Started.\n\n<!-- adev:event v1\nevent: started\n-->",
     "Escalated: x\n\n<!-- ato:event v1\nevent: escalated\n-->",
     "## Blocked triage (run)\n\nOption (a) is the answer",
-    "Option a\n\n#ai-generated",
+    "#ai-generated\n\n## Blocked triage (run)\n\nOption (a) is the answer",
+    "#ai-generated\n\nOption a\n\n<!-- adev:event v1\nevent: started\n-->",
 ])
-def test_pipeline_and_ai_comments_are_not_replies(machine_body):
+def test_pipeline_comments_are_not_replies(machine_body):
     r = run(base([c("#9", "r1", 5, machine_body)]))
     out = parse(r)
     assert out.get("verdict") == "nothing" and out.get("reason") == "no-reply", where(r)
@@ -302,3 +303,27 @@ def test_newer_than_proposal_is_by_timestamp_not_position():
                 c("#9", "r0", 0, "Option a")]
     out = parse(run(comments))
     assert out.get("reason") == "no-reply"
+
+
+@pytest.mark.parametrize("body,verdict,reason", [
+    ("#ai-generated\n\nOption (a)", "apply", "chose-a"),
+    ("#ai-generated\n\nOption b", "nothing", "chose-b"),
+    ("#ai-generated\n\n(c) I'll cut them myself", "nothing", "chose-c"),
+    ("#ai-generated\n\na", "apply", "chose-a"),
+])
+def test_ai_generated_reply_decides(body, verdict, reason):
+    r = run(base([c("#9", "r1", 5, body)]))
+    out = parse(r)
+    assert out.get("verdict") == verdict, where(r)
+    assert out.get("reason") == reason, where(r)
+    assert out.get("reply") == "r1", where(r)
+    if verdict == "apply":
+        assert out.get("slices") == "2", where(r)
+        assert out.get("slice_1") == "Rig stands and moves", where(r)
+
+
+def test_ai_generated_reply_on_pointer_ticket_counts():
+    r = run(base([c("#14", "r1", 5, "Option a\n\n#ai-generated")]))
+    out = parse(r)
+    assert out.get("verdict") == "apply", where(r)
+    assert out.get("reply") == "r1", where(r)
