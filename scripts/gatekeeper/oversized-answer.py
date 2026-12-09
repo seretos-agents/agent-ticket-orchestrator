@@ -29,8 +29,8 @@ Rules:
     (serves #x[, #y])` entries separated by ` . ` (middle dot).
   * Reply: a comment newer than the proposal, on either ticket, with no
     `gatekeeper:`/`adev:event`/`ato:event` block, no `## ... (gatekeeper)` /
-    `(run)` heading and no `#ai-generated` marker. The latest reply that
-    names a choice decides; several distinct letters in it -> unclear.
+    `(run)` heading. An `#ai-generated` comment is a reply like any other
+    (#130). The latest reply that names a choice decides; several distinct letters in it -> unclear.
     Replies exist but none names a choice -> unclear.
 
 stdout (exit 0 on a valid payload, 1 on invalid JSON / shape):
@@ -81,15 +81,16 @@ def block_keys(text):
 
 
 def is_reply(body):
-    return not (MACHINE_RE.search(body) or HEADING_RE.search(body)
-                or "#ai-generated" in body)
+    return not (MACHINE_RE.search(body) or HEADING_RE.search(body))
 
 
 def letters(body):
     found = {m.lower() for m in OPTION_RE.findall(body)}
     found |= {m.lower() for m in PAREN_RE.findall(body)}
-    first = body.strip().splitlines()[0] if body.strip() else ""
-    m = BARE_RE.match(first.strip())
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    lines = [ln for ln in lines if ln != "#ai-generated"]
+    first = lines[0] if lines else ""
+    m = BARE_RE.match(first)
     if m:
         found.add(m.group(1).lower())
     return found
