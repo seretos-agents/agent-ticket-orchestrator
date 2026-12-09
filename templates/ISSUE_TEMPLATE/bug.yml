@@ -34,7 +34,7 @@ body:
       description: >
         Link every closed ticket on the same symptom, and say why the
         symptom survived each one -- or write "none".
-      placeholder: "none"
+      placeholder: "#123 -- symptom returned because the fix only covered X"
     validations:
       required: true
   - type: textarea
@@ -44,7 +44,7 @@ body:
       description: >
         Optional. Include a "Premises:" line naming any capability, version,
         schema, or file this fix assumes but has not verified.
-      placeholder: "Premises: none"
+      placeholder: "Premises: assumes <capability/version/file> exists"
     validations:
       required: false
   - type: textarea
