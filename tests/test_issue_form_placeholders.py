@@ -38,8 +38,15 @@ def attrs_of(path, label):
 
 
 def mentions_answer(placeholder, answer):
-    """True when `answer` is the placeholder or a whole-word part of it."""
-    pattern = r"(?<!\w)" + re.escape(answer.strip()) + r"(?!\w)"
+    """True when `answer` is the placeholder or a whole-word part of it.
+
+    Punctuation-only answers ("", "-") only match by whole-string equality:
+    as a substring they would hit the "--" in a legitimate placeholder.
+    """
+    answer = answer.strip()
+    if not re.search(r"\w", answer):
+        return placeholder.strip() == answer
+    pattern = r"(?<!\w)" + re.escape(answer) + r"(?!\w)"
     return bool(re.search(pattern, placeholder, re.IGNORECASE))
 
 
