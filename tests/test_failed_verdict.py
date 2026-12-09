@@ -240,3 +240,10 @@ def test_invalid_parallel_fields_exit_1(extra):
     assert result.returncode == 1, f"stdout={result.stdout!r} stderr={result.stderr!r}"
     assert line_value(result.stdout, "error") is not None
     assert line_value(result.stdout, "verdict") is None
+
+
+def test_rebase_sessions_beyond_parallel_do_not_raise_ceiling_further():
+    # ceiling = 3 + max(0, min(rebase_sessions, parallel) - 1) = 4 here;
+    # an implementation ignoring the min would allow a 5th session.
+    result = run_verdict(base(sessions=4, parallel=2, rebase_sessions=3))
+    assert_verdict(result, "escalate", "ceiling-reached")
