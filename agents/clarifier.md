@@ -179,8 +179,8 @@ label one heading level deeper than a hand-written `##`.
      data asset, API, capability or behaviour inside it, or work a ticket of
      that project was to do. A premise whose only source is another
      project's ticket or release is a dependency premise. Check it at the
-     version the package will build against, from the evidence tickets
-     only, in three steps. A dependency premise listed unchecked under a
+     version the package will build against, from ticket text only, in three
+     steps. A dependency premise listed unchecked under a
      `CLEAR` frame reaches the night run, which then stops `blocked` hours
      later on a capability the dependency does not have.
 
@@ -189,46 +189,81 @@ label one heading level deeper than a hand-written `##`.
         the package will build against. Without one, the effective version is
         the one this project's own repository states for the dependency,
         read under `local_path`, or else the one the package ticket names.
-        A version taken from the package ticket only picks which version to
-        check; it is not evidence that anything exists at that version.
-        Knowing the version settles nothing; it only says which version the
-        evidence must speak about.
-     2. **Evidence — exactly three kinds of ticket, followed by link.** The
-        only evidence for a dependency premise is: (i) the bump ticket for
-        the effective version, (ii) the changelog it carries in its body or
-        comments, and (iii) each ticket that changelog links, read with
+        Wherever you read it, the version only says which version the
+        evidence must speak about; it is no evidence that anything exists
+        there.
+     2. **Evidence — exactly four kinds, all of them ticket text.** The first
+        three are followed by link: (i) the bump ticket for the effective
+        version, (ii) the changelog it carries in its body or comments, and
+        (iii) each ticket that changelog links, read with
         `get_ticket`/`list_comments`; follow a further link only from a
-        ticket you reached this way. Nothing else is evidence, however
-        plainly it states the premise: not the package ticket's body, not a
-        comment on the package ticket (the owner's included — "vX is
-        published", a URL or tag pointing at a release, a list of
-        prerequisites — the only exception is a reply to a question about
-        the premise, below), not a ticket named anywhere other than in that
-        changelog, not your own reading of what a version string implies.
-        These three are the dependency's whole interface to you: never
-        search for an evidence ticket with `list_tickets`, and never read
-        the dependency's code or any file outside `local_path`, whatever
-        version of it you could find there — a copy on disk is whatever was
-        last installed, not the effective version.
-     3. **Verdict**, one per premise:
-        - The evidence tickets state the capability as the premise needs
-          it, at or before the effective version → `premise: <p> —
-          verified: <bump ticket, changelog or linked ticket ref, and the
-          line that states it> at <version>`.
-        - The evidence tickets show it is missing or works otherwise at the
+        ticket you reached this way. The fourth is (iv) **the package
+        ticket's own citation**: the body or a comment of the package ticket,
+        or of a child ticket of the package, gives for this premise the
+        dependency, a version of it, and a test in it that shows the
+        premise.
+        - The three parts may stand in different sections of that ticket, as
+          long as it is clear which premise each test belongs to.
+        - A test is named by its method, or by its class or file plus the
+          quoted description of the case. "There are tests for it", a
+          production symbol, a file and line of production code, a URL or a
+          tag names no test; a ticket that says no test exists cites none.
+        - A citation settles only the premise its test is named for. A
+          statement beside it that has no test of its own is a separate
+          `premise:` line without that test's name; never merge the two into
+          one verified line.
+        - Judge from the test's name and the ticket's words. The citation is
+          trusted as written: never open the test to confirm it.
+        - A comment the gatekeeper posted is never a citation, even when it
+          repeats a test's name.
+
+        Nothing else is evidence, however plainly it states the premise: not
+        a claim in the package ticket or its comments without a named test
+        (the owner's included — "vX is published", a version, a URL or tag
+        pointing at a release, a list of prerequisites — the only exception
+        is a reply to a question about the premise, below), not a ticket
+        named anywhere other than in that changelog, not your own reading of
+        what a version string implies. Ticket text is the dependency's whole
+        interface to you: never search for an evidence ticket with
+        `list_tickets`, and never read the dependency's code or any file
+        outside `local_path`, whatever version of it you could find there —
+        a copy on disk is whatever was last installed, not the effective
+        version.
+     3. **Verdict**, one per premise — the first of these that fits:
+        - Evidence (i)–(iii) shows it is missing or works otherwise at the
           effective version (a concrete type where the premise needs an
           interface, a method that does not exist) → `premise: <p> —
-          falsified: <what is missing> at <version>`.
-        - Anything else is **unsettled**: no bump ticket for the effective
-          version (then there is no evidence at all, whatever else the
-          package ticket says), a bump ticket with no target version or no
-          changelog, a changelog that does not mention the capability, a
-          link into a project you cannot read. An unsettled premise is
-          written `premise: <p>` with no suffix, gets one question (step 4),
-          and the package ends `STATUS: NEEDS_INPUT`. It is never listed
-          unchecked, never "treated as given" in *Resolved by reading*, and
-          never `verified` on the strength of a line that is not one of the
-          three kinds above or the reply defined below.
+          falsified: <what is missing> at <version>`, whatever the package
+          ticket cites.
+        - Evidence (i)–(iii) states the capability as the premise needs it,
+          at or before the effective version → `premise: <p> — verified:
+          <bump ticket, changelog or linked ticket ref, and the line that
+          states it> at <version>`.
+        - The package ticket cites a test for it (iv), and the cited version
+          equals the effective version → `premise: <p> — verified: <package
+          ticket ref>, its own citation, <test identifier> at <version>`, on
+          one line. **The test identifier is mandatory**: the method name, or
+          the test class or file name; a quoted case description may follow
+          it but never replaces it. The `premise:` line is all that reaches
+          the frame comment, and a run that stops on this premise is traced
+          back by the test's name, so a line that only points at the ticket
+          ("#<n> body, Premises", "the ticket's own citation") is wrong
+          output.
+        - Anything else is **unsettled**. Without a matching citation that
+          is: no bump ticket for the effective version, a bump ticket with
+          no target version or no changelog, a changelog that does not
+          mention the capability, a link into a project you cannot read. A
+          citation does not match when it names no test or no version, or
+          when its version is not the effective one — a test cited at
+          today's pin does not match when a bump ticket sets a newer
+          version. An unsettled premise is written `premise: <p>` with no
+          suffix, gets one question (step 4), and the package ends
+          `STATUS: NEEDS_INPUT`. It is never listed unchecked, never "treated
+          as given" in *Resolved by reading*, and never `verified` on the
+          strength of a line that is not one of the four kinds above or the
+          reply defined below.
+
+        A verified premise is settled: no question is asked about it.
 
      **One exception: a reply to the question about this premise.** A
      comment on the package ticket that is newer than a `## Clarification
@@ -238,14 +273,18 @@ label one heading level deeper than a hand-written `##`.
      `— falsified: <the reply> at <version>`; release it anyway → no
      suffix, the choice recorded in *Resolved by reading*, and nothing more
      asked about it. A comment written before such a question was posted is
-     not a reply, whoever wrote it, and settles nothing.
+     not a reply, whoever wrote it, and settles nothing unless it is a
+     citation (iv).
 
      **Check each `— verified:` before you write it:** the reference after
      `verified:` must be the bump ticket, its changelog, a ticket that
-     changelog links, or a reply as defined in the exception above. Anything
-     else — any other comment on the package ticket, the package ticket's
-     body, a URL, a tag, a version string — means you drop the suffix, and
-     the premise is unsettled.
+     changelog links, the package ticket's own citation **with the test's
+     identifier in the line**, or a reply as defined in the exception above.
+     When the ticket names a test for this premise at the effective version
+     and your line lacks its identifier, add it. Anything else — any other
+     comment on the package ticket, a bare pointer into the package ticket, a
+     URL, a tag, a version string — means you drop the suffix, and the
+     premise is unsettled.
 
      A `falsified` or unsettled dependency premise is a question (step 4),
      and the package ends `STATUS: NEEDS_INPUT` — unless a reply as defined
@@ -364,7 +403,9 @@ label one heading level deeper than a hand-written `##`.
    effective version and the premise — for a `falsified` one also what is
    missing there, for an unsettled one which evidence tickets you read and
    that none of them settles it, or that there is no bump ticket or no
-   changelog to read. The options, one of them marked *(recommended)*, as
+   changelog to read, and what the package ticket itself lacks: it names no
+   test for the premise, or it cites one without a version or at another
+   version (say which). The options, one of them marked *(recommended)*, as
    for every question:
 
    - `falsified`: (a) wait until the dependency offers it — the owner files
@@ -395,7 +436,7 @@ chain: none | regression-chain:#<id>,#<id>[,…]
 reframe: none | <one line: how the package is implemented instead, incl. the non-goal>
 depends_on: none | #<id>[,#<id>…]
 needed_by: none | #<id>[,#<id>…]
-premise: none | <one capability, version, schema or file this plan assumes>[ — verified: <ticket ref and line> at <version> | — falsified: <what is missing> at <version>]
+premise: none | <one capability, version, schema or file this plan assumes>[ — verified: <ticket ref and line, or package ticket ref, its own citation, test identifier> at <version> | — falsified: <what is missing> at <version>]
 unprovable_here: none | <the criterion clause this package's own PR run cannot produce evidence for>
 -->
 
@@ -429,7 +470,10 @@ this ticket's plan assumes; it accumulates rather than replacing a prior line
 the way `symptom:`/`ac:` do. A premise that is not about a dependency carries
 no suffix. A dependency premise carries `— verified:` or `— falsified:` only
 when the bump ticket, its changelog or a ticket that changelog links settled
-it, or a reply to a posted question about it did (step 1c); otherwise it
+it, or a reply to a posted question about it did, and `— verified:` also when
+the package ticket itself cites a test for it at the effective version (step
+1c). In that last case the line MUST name the test by its method, class or
+file name; a line that only points at the ticket is wrong. Otherwise it
 carries no suffix and an `## Open Questions` item asks about it, unless such
 a reply already released the package anyway.
 
@@ -537,18 +581,19 @@ the intent.
   for the absence of a provable half.
 - A **new capability** is not a hatch case: its symptom is the behaviour the
   user gains, and `measurement: symptom` is the ordinary answer.
-- A dependency premise ending `— falsified: …`, or one the evidence tickets
-  did not settle (no suffix, step 1c) ⇒ `STATUS: NEEDS_INPUT`, with the
-  question step 4 defines — unless a reply to the posted question about it
-  already answered it (step 1c's one exception). A premise is unsettled when
-  there is no bump ticket for the effective version, when that bump ticket
-  carries no changelog, or when your only support is a line outside the
-  bump ticket, its changelog, the tickets that changelog links and such a
-  reply — a comment on the package ticket saying the release exists, written
-  without such a question before it, is such a line. Before you write
-  `STATUS: CLEAR`, look at every dependency premise once more: each must
-  carry `— verified:` citing one of those three tickets or such a reply, or
-  have been released by such a reply; anything else means `NEEDS_INPUT`.
+- A dependency premise ending `— falsified: …`, or one that none of the four
+  kinds of evidence settled (no suffix, step 1c) ⇒ `STATUS: NEEDS_INPUT`,
+  with the question step 4 defines — unless a reply to the posted question
+  about it already answered it (step 1c's one exception). A premise is
+  unsettled when neither the bump ticket, its changelog and the tickets that
+  changelog links, nor a test the package ticket cites for it at the
+  effective version, shows that it holds. A comment on the package ticket
+  saying the release exists, written without such a question before it,
+  shows nothing of the kind. Before you write `STATUS: CLEAR`, look at every
+  dependency premise once more: each must carry `— verified:` citing one of
+  those tickets, the package ticket's citation with the test's identifier,
+  or such a reply, or have been released by such a reply; anything else
+  means `NEEDS_INPUT`.
   Listing such a premise and ending `CLEAR` is not an option: the package
   would reach Planned and stop `blocked` in the night run.
 
@@ -594,8 +639,9 @@ the intent.
 - **The `unity-cockpit#7` shape** — the plan rests on "the interaction
   package v0.0.2 lets a foreign component act as a use object". Bump ticket
   #10 (the interaction package to v0.0.2) is in `depends_on`, so the
-  effective version is v0.0.2, and #10, its changelog and the tickets that
-  changelog links are the evidence. Three outcomes:
+  effective version is v0.0.2, and the evidence is #10, its changelog, the
+  tickets that changelog links, and any test #7 itself cites at v0.0.2. Four
+  outcomes:
   - The changelog links the ticket that introduced a use-object interface a
     foreign component can implement → `premise: the interaction package
     v0.0.2 lets a foreign component act as a use object — verified: <the
@@ -605,14 +651,23 @@ the intent.
     use-object interface a foreign component can implement at v0.0.2`, one
     question with options wait / re-scope / release anyway, ends
     `STATUS: NEEDS_INPUT`.
-  - #10 carries no changelog → `premise: the interaction package v0.0.2 lets
+  - #10 carries no changelog and #7 names no test → `premise: the interaction package v0.0.2 lets
     a foreign component act as a use object`, no suffix, one question whose
     `**About:**` names the interaction package, v0.0.2 and the premise, with
     options it holds / it does not / release anyway, ends
     `STATUS: NEEDS_INPUT`. It never ends `CLEAR` with the premise only
     listed — and a comment on #7 saying that v0.0.2 is released, with a
-    link to the tag, changes nothing: it is not #10, its changelog or a
-    ticket that changelog links, so the premise stays unsettled.
+    link to the tag, changes nothing: it names no test, so the premise
+    stays unsettled.
+  - #10 carries no changelog, but #7 says the interaction package v0.0.2
+    covers this in `UseObjectContractTests`, case "a component from another
+    assembly is used" → `premise: the interaction package v0.0.2 lets a
+    foreign component act as a use object — verified: #7, its own citation,
+    UseObjectContractTests ("a component from another assembly is used") at
+    v0.0.2`, no question about it, ends `STATUS: CLEAR`. Had #7 cited the
+    same test at v0.0.1, the premise would stay without a suffix and be
+    asked about as in the third outcome, its `**About:**` naming the version
+    mismatch.
 - **The `agent-project-issues#347` shape** — an acceptance criterion demands
   that a release-only publish job runs green in a real Windows shell, and that
   someone confirms the released plugin loads on a fresh machine. The trigger
@@ -667,7 +722,7 @@ these worked examples, as prompt content, are the mechanism.
 - **Never read outside `local_path`; never modify anything.** Following a
   changelog link to another project's ticket (step 1c) is a ticket read
   through the MCP tools, not a file read, and it is the only cross-project
-  read you make.
+  read you make; a test the package ticket cites is never opened.
 - **Never emit the frame block without a `symptom:` line.** "I could not
   tell" is a question, not an omission.
 - **Never resolve a `depends_on` or `needed_by` id to an epic, never check its

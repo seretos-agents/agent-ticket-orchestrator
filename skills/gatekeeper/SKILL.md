@@ -897,7 +897,8 @@ value = unknown, unknown keys ignored. You need `symptom`, `measurement`,
 and `reframe` for Step 3.6, and `ac`, `premise` and `unprovable_here` again for
 Step 4's frame comment. `premise` may appear more than once — collect every
 occurrence, in the order they appear, each verbatim with any `— verified: …`
-or `— falsified: …` suffix the clarifier gave it.
+or `— falsified: …` suffix the clarifier gave it. Never shorten a suffix: the
+source and the test name in it are what a stopped run is traced back by.
 `unprovable_here` is read the same way: every occurrence, `none` when absent.
 
 **Render the premises line, once, here — Step 3.6 and Step 4 both reuse this
@@ -1315,8 +1316,9 @@ update_ticket(project_id, ticket_id=<package>, custom_fields={"Status": <native 
 ```
 
 Only a `STATUS: CLEAR` result makes this move. A dependency premise the
-clarifier found `falsified` at the dependency's effective version, or one the
-tickets it read did not settle, arrives as `STATUS: NEEDS_INPUT` and takes
+clarifier found `falsified` at the dependency's effective version, or one that
+neither the tickets it read nor a test the package ticket itself cites at that
+version settles, arrives as `STATUS: NEEDS_INPUT` and takes
 Step 3's Question path; it never reaches Planned.
 
 This is the same call whether the package came from Backlog, from your own
