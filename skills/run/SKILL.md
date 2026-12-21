@@ -171,17 +171,27 @@ its input fresh on every iteration:
 2. For every blocker that is **not** itself in this Todo list, decide whether
    it is resolved (*When is a blocker resolved*, below). `closed` is the list
    of those that are.
-3. **Only when n > 1**, read each Todo ticket's footprint. Scan the headings
-   with
+3. **Only when n > 1**, read each Todo ticket's footprint. At n = 1 make
+   none of these reads. Scan the headings once with
    `list_comments(project_id, ticket_id=p, order="desc", limit=20, body_max_chars=200)`,
-   take the newest comment headed `## Frame (gatekeeper)`, and fetch that one
-   comment with `get_comment(project_id, comment_id=<its id>, ticket_id=p)`.
-   Its `<!-- gatekeeper:frame v1 … -->` block may carry a
-   `footprint: <path>,<path>` line — read it with the same dumb `key: value`
-   reader as `adev:event` and split the value on `,`. No frame comment, no
-   block, or no `footprint:` line → `[]`. Pass `[]` as it is: the script
-   treats an empty footprint as overlapping everything, so that package only
-   ever runs alone. At n = 1 make none of these reads.
+   then take the first of these that yields a value, fetching each comment
+   you need in full with
+   `get_comment(project_id, comment_id=<its id>, ticket_id=p)`:
+   1. The newest comment headed `## Released (gatekeeper)`: the
+      `paths: <path>,<path>` line of its `<!-- gatekeeper:footprint v1 … -->`
+      block.
+   2. No such comment, or no such block in it → the newest comment headed
+      `## Frame (gatekeeper)` or `## Regression chain (gatekeeper)`,
+      whichever of the two is newer: the `footprint: <path>,<path>` line of
+      its `<!-- gatekeeper:frame v1 … -->` block.
+   3. No such comment, or no such line in it → `[]`. Pass `[]` as it is: the
+      script treats an empty footprint as overlapping everything, so that
+      package only ever runs alone.
+
+   Read either line with the same dumb `key: value` reader as `adev:event`
+   and split its value on `,`. Open only the newest comment in 1 and in 2,
+   never an older one because the newest has no value: an older comment can
+   describe a scope that has since been split or re-cut.
 4. Pipe one JSON object, the Todo tickets in board order, to the script:
 
    ```
