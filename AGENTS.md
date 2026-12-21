@@ -200,6 +200,16 @@ footprint: <path>,<path>
 
 where `footprint:` is optional: the package's deliverable paths, absent when it has none (`#131`/`#132`). `run` reads it, at `parallel=<n>` above 1 only, so `todo-verdict.py` can hold two packages whose paths overlap; a package without the line runs alone. The chain comment (Step 3.6) ends in that block plus, after one blank line, `<!-- gatekeeper:chain v1` / `members: owner/repo#N,owner/repo#M` / `-->` — members always qualified, in chain order. Only the chain comment carries the chain block. `scripts/gatekeeper/render-machine-blocks.py` is their only source: the gatekeeper pipes the parsed `clarifier:frame` values (`project`, `ac`, `premise`, `unprovable_here`, and `chain` for the chain comment only) plus the bundler's `paths` entries of the package's tickets, unchanged, as stdin JSON and appends stdout verbatim — the same stdin-JSON → stdout convention as `relation-readback.py` and `ato-event.py`; the model never counts, qualifies or formats a value. A script failure puts its `error:` line where the block would go and holds up nothing. Readers use the same dumb `key: value` reader as `adev:event`. The prose above the block is unchanged and stays the human source — nothing was replaced — and, as with `ato:event`, it is not an interface: reword it freely, but never drop or rename a key without changing the script and every reader.
 
+**The footprint also has a block of its own (`#138`).** `render-machine-blocks.py --footprint-only` takes the same stdin JSON, reads only `paths` (same validation, dedupe and order as `footprint:`) and prints
+
+```
+<!-- gatekeeper:footprint v1
+paths: <path>,<path>
+-->
+```
+
+or nothing, exit 0, when there is no deliverable path. It exists because the `footprint:` line reaches `run` only through a frame comment it reads, so a package with nothing to frame, or a chain package, runs alone. The tag is separate so that `gatekeeper:frame v1` stays on frame and chain comments only and `ecosystem-statistics#13` counts what it counted before. Only the script has this mode so far: posting the block and reading it in the skills is `#139`.
+
 **A missing acceptance section is written, not asked about.** The same
 2026-08-29 principle extends to a ticket that has no acceptance section at
 all: when `ticket.acceptance_criteria` is empty or missing and the body
@@ -270,7 +280,7 @@ Two `claude` processes starting at the same moment race on `~/.claude.json` and 
 
 | skill | human | may `AskUserQuestion` | how it surfaces a question | writes |
 |---|---|---|---|---|
-| `gatekeeper` | starts the session, not needed at the keyboard while it runs | **no — never granted, never used** | posts `## Clarification needed (gatekeeper)` on the package ticket, moves it to Question, moves to the next package | epics, the other half of a lane split (either direction), the slice tickets of an owner-accepted oversized cut, `parent` relations, `blocked_by`/`relates_to` relations, `epic`/`regression-chain` labels, the `lane:prose` label, clarification/frame/dependency/regression-chain/lane-split/oversized-cut-record/release-confirmation/advance-to-Todo comments, removal of duplicate `status:*` labels, Backlog → Planned, Backlog → Question, Question → Planned (own answered cards, and a card with an unapplied split block); in a split session only, the split's original out of Doing and both tickets Planned → Todo |
+| `gatekeeper` | starts the session, not needed at the keyboard while it runs | **no — never granted, never used** | posts `## Clarification needed (gatekeeper)` on the package ticket, moves it to Question, moves to the next package | epics, the other half of a lane split (either direction), the slice tickets of an owner-accepted oversized cut, `parent` relations, `blocked_by`/`relates_to` relations, `epic`/`regression-chain` labels, the `lane:prose` label, clarification/frame/dependency/regression-chain/lane-split/oversized-cut-record/release-confirmation/advance-to-Todo comments, removal of duplicate `status:*` labels, Backlog → Planned, Backlog → Question, Question → Planned (own answered cards, and a card with an unapplied split block); in a split session only, the split's original out of Doing and both tickets Planned → Todo; not yet written: the `gatekeeper:footprint v1` block of `render-machine-blocks.py --footprint-only` (`#139`) |
 | `run` | absent, may run all night | no (tool not granted) | posts the question as a ticket comment, moves the card to Question | Todo → Doing, closes the package ticket, → Question, `merge_pr`, worktrees, the few comments the skill names, one gatekeeper split session per package per run; leaves a blocked package untouched in Todo |
 | `ticket` | at the keyboard, answering three questions | **yes — this is where it lives** | asks the symptom/measurement/prior-attempts questions live, in chat | one `create_ticket` call, nothing else |
 
