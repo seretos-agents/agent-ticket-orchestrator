@@ -927,18 +927,21 @@ package is processed like any other. The clarifier has already written what
 *can* be built (the artifact that makes the check possible for whoever
 performs it later) into `ac:`.
 
-**Render the machine blocks, once per comment, from a script.** Every
-`## Regression chain (gatekeeper)` comment (Step 3.6) and every
-`## Frame (gatekeeper)` comment (Step 3.7, Step 4) ends in a machine block
-that tooling reads instead of the prose above it. Pipe one JSON object on
-**stdin** to the script — the same stdin-JSON → stdout convention as
-`relation-readback.py`:
+**Render the machine blocks, once per comment, from a script.** Three kinds
+of comment end in a machine block that programs read instead of the prose
+above it. Pipe one JSON object on **stdin** to the script — the same
+stdin-JSON → stdout convention as `relation-readback.py` (`python3` if
+`python` is not on PATH).
+
+A `## Regression chain (gatekeeper)` comment (Step 3.6) and a
+`## Frame (gatekeeper)` comment (Step 3.7, Step 4) take the call without an
+argument:
 
 ```
 python "${CLAUDE_PLUGIN_ROOT}/scripts/gatekeeper/render-machine-blocks.py"
 ```
 
-(`python3` if `python` is not on PATH), with this object:
+with this object:
 
 ```
 {"project": "<owner/repo — the resolved project entry's path>",
@@ -955,27 +958,47 @@ so the `gatekeeper:chain v1` block appears once, on the chain comment. The
 values are the package's own frame values — the same ones that comment's
 prose lines are rendered from.
 
+A `## Released (gatekeeper)` comment (Step 4) takes a second call, whatever
+other comments the package got:
+
+```
+python "${CLAUDE_PLUGIN_ROOT}/scripts/gatekeeper/render-machine-blocks.py" --footprint-only
+```
+
+with an object that needs only the `paths` key, `{"paths": [the same entries
+as above]}`. It prints the `gatekeeper:footprint v1` block. That is the only
+block a release comment carries: the `gatekeeper:frame v1` block belongs on
+frame and chain comments alone, because tooling counts it there.
+
 `paths` is the package's footprint for `run`: concatenate the `{path, role}`
 entries of all its tickets exactly as the bundler returned them, and filter
-nothing — the script keeps the `deliverable` ones and writes them into the
-frame block as a `footprint:` line. With an empty list, or no `paths` key, the
-block gets no such line, and a `run` with `parallel=<n>` above 1 then runs
-the package alone. In the split session (`single_ticket=`) no bundler runs,
-so pass no `paths` key.
+nothing — the script keeps the `deliverable` ones, as the `footprint:` line
+of the frame block and the `paths:` line of the footprint block. A `run` with
+`parallel=<n>` above 1 reads the release comment first; a package with no
+deliverable path gets neither line, and `run` then runs it alone.
+
+The two tickets of a mid-development split never reach the bundler — in the
+split session (`single_ticket=`) no bundler runs at all — so they have no
+`paths`: leave the key out of the object for their frame comments, make no
+`--footprint-only` call for them, and end their release comments after the
+`Moved:` line.
 
 - **Exit 0.** Append stdout verbatim, after one blank line, as the last lines
-  of the comment body — below `Object by replying on this ticket.`, or below
-  Step 3.6's closing sentence. The block replaces no line of the prose; the
-  prose stays the text a human reads.
+  of the comment body — below `Object by replying on this ticket.`, below
+  Step 3.6's closing sentence, or below the release comment's `Moved:` line.
+  The block replaces no line of the prose; the prose stays the text a human
+  reads. Empty stdout, which only `--footprint-only` gives (no deliverable
+  path) → append nothing.
 - **Non-zero exit.** Post the comment anyway, with the script's `error: …`
   line (stderr) where the block would go; record
   `machine block failed (#<pkg>): <error>` for Step 5; carry on with the
   label, the relation, the column move — everything exactly as planned. A
-  statistics block never holds up a frame comment or a move.
+  machine block never holds up a comment or a move.
 
 Never type, count or edit a block yourself: the script is the only source of
 its values. A package whose `clarifier:frame` block is missing (next
-paragraph) gets no machine block — there is no `ac` to pass.
+paragraph) gets no frame or chain block — there is no `ac` to pass. Its
+release comment still gets the footprint block, which needs only `paths`.
 
 If the `clarifier:frame` block is missing or unparseable, record `frame block missing` in
 Step 5's report and continue on the `STATUS:` line alone — never abort a
@@ -1305,7 +1328,7 @@ and a human has since replied on, or whose missing-prose-lane question
 unapplied split block (Step 1). `run`'s other Question cards are never moved or
 commented on; Step 3.5's reverse-edge relation is the one write they receive.
 
-Then leave the release confirmation, always, once the move above has succeeded — the comment asserts a move that happened, so a failed move leaves nothing behind. Write the column the package left on the `Moved:` line in place of `Backlog`: `Question` for a card reclaimed from Question, `Doing` for the original of a split pass; the body has no other variable part:
+Then leave the release confirmation, always, once the move above has succeeded — the comment asserts a move that happened, so a failed move leaves nothing behind. Write the column the package left on the `Moved:` line in place of `Backlog`: `Question` for a card reclaimed from Question, `Doing` for the original of a split pass. The body ends in the footprint block, the stdout of Step 3's `--footprint-only` call:
 
 ```
 add_comment(project_id, ticket_id=<package>, body=…)
@@ -1317,7 +1340,14 @@ add_comment(project_id, ticket_id=<package>, body=…)
 Package: <single #<id> | epic #<id> (children #a, #b)> — <bundler reason>
 Checked: bundling against the open Backlog, then clarification against ticket, comments and code — no open questions.
 Moved: Backlog → Planned. Planned → Todo stays a human move.
+
+<stdout of render-machine-blocks.py --footprint-only — footprint block, Step 3>
 ```
+
+Step 3 says what goes in that last line's place when the script prints
+nothing or fails, and which tickets get no call. For most packages this block
+is the only place their footprint is recorded, so never leave the call out
+because the package has a frame or regression-chain comment, or has none.
 
 Pass no `response=` argument, and read no comments back to verify the post.
 
