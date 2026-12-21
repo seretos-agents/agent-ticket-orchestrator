@@ -54,11 +54,13 @@ import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 RENDER_MACHINE_BLOCKS = REPO_ROOT / "scripts" / "gatekeeper" / "render-machine-blocks.py"
+TODO_VERDICT = REPO_ROOT / "scripts" / "run" / "todo-verdict.py"
+FOOTPRINT_ONLY = ("--footprint-only",)
 
 
-def run_script(payload):
+def run_script(payload, args=()):
     return subprocess.run(
-        [sys.executable, str(RENDER_MACHINE_BLOCKS)],
+        [sys.executable, str(RENDER_MACHINE_BLOCKS), *args],
         input=json.dumps(payload),
         capture_output=True,
         text=True,
@@ -347,8 +349,118 @@ def test_no_footprint_line_without_deliverable_paths():
         [{"path": "a.py"}],
     ],
 )
-def test_invalid_paths_exit_1_with_empty_stdout(paths):
-    result = run_script(base_payload(paths=paths))
+@pytest.mark.parametrize("args", [(), FOOTPRINT_ONLY], ids=["blocks", "footprint-only"])
+def test_invalid_paths_exit_1_with_empty_stdout(paths, args):
+    result = run_script(base_payload(paths=paths), args)
+    assert result.returncode == 1, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    assert result.stdout == ""
+    assert result.stderr.startswith("error:"), result.stderr
+
+
+# ---------------------------------------------------------------------------
+# #138 -- --footprint-only: a footprint block independent of the frame block
+# ---------------------------------------------------------------------------
+
+def deliverable(path):
+    return {"path": path, "role": "deliverable"}
+
+
+def footprint_block_paths(stdout):
+    """Dumb `key: value` reader for the block's `paths:` line; `[]` when the
+    line is missing, which is what a package without a footprint looks like."""
+    for line in stdout.splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip() == "paths":
+            return [p.strip() for p in value.split(",") if p.strip()]
+    return []
+
+
+def parallel_verdict_for(first_paths, second_paths):
+    """Renders the footprint blocks of a nothing-to-frame package (#1) and a
+    chain package (#2), then feeds the read-back paths into the real
+    todo-verdict.py with two slots."""
+    payloads = [
+        base_payload(ac="as-filed", paths=[deliverable(p) for p in first_paths]),
+        base_payload(
+            chain="regression-chain:#90",
+            paths=[deliverable(p) for p in second_paths],
+        ),
+    ]
+    todo = []
+    for ticket_id, payload in enumerate(payloads, start=1):
+        rendered = run_script(payload, FOOTPRINT_ONLY)
+        assert rendered.returncode == 0, rendered.stderr
+        todo.append({"id": ticket_id, "paths": footprint_block_paths(rendered.stdout)})
+    return subprocess.run(
+        [sys.executable, str(TODO_VERDICT)],
+        input=json.dumps({"todo": todo, "parallel": 2}),
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_footprint_blocks_let_disjoint_packages_run_in_parallel():
+    result = parallel_verdict_for(["scripts/a.py"], ["scripts/b.py"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    assert "next: #1 #2" in lines, result.stdout
+    assert not [line for line in lines if line.startswith("held:")], result.stdout
+
+
+def test_footprint_blocks_keep_overlapping_packages_apart():
+    result = parallel_verdict_for(["scripts/a.py"], ["scripts/a.py"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    assert "next: #1" in lines, result.stdout
+    assert "held: #2 overlaps #1" in lines, result.stdout
+
+
+FOOTPRINT_PATHS = [
+    deliverable(" b/y.py "),
+    {"path": "AGENTS.md", "role": "accompanying"},
+    deliverable("a/x.py"),
+    deliverable("b/y.py"),
+]
+
+
+@pytest.mark.parametrize("payload", [
+    {"paths": FOOTPRINT_PATHS},
+    base_payload(ac="as-filed", paths=FOOTPRINT_PATHS),
+    base_payload(chain="regression-chain:#90", paths=FOOTPRINT_PATHS),
+], ids=["paths-only", "as-filed", "chain"])
+def test_footprint_only_prints_exactly_the_footprint_block(payload):
+    result = run_script(payload, FOOTPRINT_ONLY)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        "<!-- gatekeeper:footprint v1\n"
+        "paths: b/y.py,a/x.py\n"
+        "-->\n"
+    ), f"stdout={result.stdout!r} stderr={result.stderr!r}"
+
+
+@pytest.mark.parametrize("paths", [
+    None,
+    [],
+    [{"path": "AGENTS.md", "role": "accompanying"}],
+], ids=["absent", "empty", "accompanying-only"])
+def test_footprint_only_without_deliverable_prints_nothing(paths):
+    payload = base_payload()
+    if paths is not None:
+        payload["paths"] = paths
+    result = run_script(payload, FOOTPRINT_ONLY)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "", f"paths={paths!r}: stdout={result.stdout!r}"
+
+
+def test_unknown_argument_rejected():
+    result = run_script(base_payload(paths=[deliverable("a.py")]), ("--footprint",))
+    assert result.returncode == 1, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    assert result.stdout == ""
+    assert result.stderr.startswith("error:"), result.stderr
+
+
+def test_footprint_only_non_object_stdin_rejected():
+    result = run_script(["a.py"], FOOTPRINT_ONLY)
     assert result.returncode == 1, f"stdout={result.stdout!r} stderr={result.stderr!r}"
     assert result.stdout == ""
     assert result.stderr.startswith("error:"), result.stderr
