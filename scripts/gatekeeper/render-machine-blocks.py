@@ -7,7 +7,8 @@ fields into the `gatekeeper:frame v1` block (always) and the
 scrapes these counts, so they must come from a tested program, not a model's
 arithmetic on every gatekeeper pass.
 
-Usage: no arguments. Reads one JSON object from stdin:
+Usage: `render-machine-blocks.py [--footprint-only]`. Reads one JSON object
+from stdin:
 
   {
     "project": "owner/repo",
@@ -32,6 +33,19 @@ first-seen order); if any remain the frame block ends with
 no line. Invalid: not a list, an entry not an object, `path` not a non-empty
 string or containing `,`/newline, `role` not one of the two values.
 
+`--footprint-only` (#138): a footprint block that does not depend on the
+frame block, for packages without a frame comment and for chain packages.
+Only `paths` is read, with the validation, filtering and order above; the
+other keys are neither required nor validated. Output is exactly
+
+  <!-- gatekeeper:footprint v1
+  paths: a,b
+  -->
+
+with one trailing `\n`, and never a frame or chain block. No deliverable
+path -> empty stdout, exit 0. The rules and output text below describe the
+no-argument mode.
+
 Rules:
   - `ac_rewritten: no` iff `ac.strip() == "as-filed"`, else `yes`.
   - `premises` / `not_proven` = count of entries in `premise` /
@@ -46,8 +60,11 @@ line, one trailing `\n` after the last `-->`. The chain block is omitted
 entirely when there is no chain.
 
 Invalid input -> exit 1, `error: <what>` on stderr, empty stdout (the
-`scripts/run/ato-event.py` convention). Rejected shapes:
+`scripts/run/ato-event.py` convention). Rejected shapes in both modes:
+  - any argument other than a single `--footprint-only`.
   - stdin is not a JSON object.
+  - `paths` is invalid (see above).
+Rejected in the no-argument mode only:
   - `ac` is missing or not a string.
   - `premise` / `unprovable_here` is present but not a list of strings.
   - a chain member matches neither `^#\\d+$` nor `^[\\w.-]+/[\\w.-]+#\\d+$`.
@@ -162,7 +179,23 @@ def render(payload):
     return frame_block + "\n" + chain_block
 
 
+def render_footprint(payload):
+    if not isinstance(payload, dict):
+        raise InvalidInput("stdin is not a JSON object")
+
+    footprint = _footprint(payload)
+    if not footprint:
+        return ""
+    return f"<!-- gatekeeper:footprint v1\npaths: {','.join(footprint)}\n-->\n"
+
+
 def main() -> int:
+    args = sys.argv[1:]
+    if args not in ([], ["--footprint-only"]):
+        print(f"error: unknown arguments {args!r}", file=sys.stderr)
+        return 1
+    renderer = render_footprint if args else render
+
     try:
         payload = json.load(sys.stdin)
     except json.JSONDecodeError as exc:
@@ -170,7 +203,7 @@ def main() -> int:
         return 1
 
     try:
-        output = render(payload)
+        output = renderer(payload)
     except InvalidInput as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
